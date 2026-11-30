@@ -562,8 +562,9 @@ def fill_act_docx(
     if deliverer_signature is not None:
         image, width, height = _signature_image(deliverer_signature)
         paragraph = signatures.cell(5, 1).paragraphs[0]
-        paragraph.paragraph_format.tab_stops.add_tab_stop(Inches(0.92), WD_TAB_ALIGNMENT.LEFT)
-        scale = min(1.5 / width, 0.30 / height)
+        # Centrar la imagen en la zona de firma, sin deformarla ni cubrir la etiqueta.
+        paragraph.paragraph_format.tab_stops.add_tab_stop(Inches(1.68), WD_TAB_ALIGNMENT.CENTER)
+        scale = min(2.0 / width, 0.37 / height)
         run = paragraph.add_run('\t')
         try:
             run.add_picture(BytesIO(image), width=Inches(width * scale), height=Inches(height * scale))
