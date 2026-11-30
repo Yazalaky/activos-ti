@@ -5,6 +5,7 @@ import {
   documentId,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   getDocsFromServer,
   orderBy,
@@ -604,12 +605,39 @@ export const addAct = (data: Omit<Act, 'id'>, actorUid?: string) => {
   return addDoc(collection(db, 'acts'), { ...data, createdAt: Date.now(), createdByUid: uid });
 };
 export const updateAct = (id: string, data: Partial<Act>, actorUid?: string) => updateDoc(doc(db, 'acts', id), { ...data, updatedAt: Date.now(), updatedByUid: actorUid });
+export type ActSerialChange = { before: string; after: string; expectedStatus: 'draft' | 'issued'; expectedRevision: number };
+
+export const compareActSerialWithInventory = async (act: Act): Promise<ActSerialChange> => {
+  const currentSnapshot = await getDocFromServer(doc(db, 'acts', act.id));
+  if (!currentSnapshot.exists()) throw new Error('El acta ya no existe. Actualiza la lista.');
+  const current = currentSnapshot.data() as Act;
+  if (!['draft', 'issued'].includes(current.status) || current.signedPdf || current.signatureMethod) {
+    throw new Error('El acta ya no se puede corregir. Actualiza la lista.');
+  }
+  if (current.assetId !== act.assetId || current.siteId !== act.siteId || current.status !== act.status
+      || (current.contentRevision ?? 1) !== (act.contentRevision ?? 1) || current.assetSnapshot?.serial !== act.assetSnapshot?.serial) {
+    throw new Error('El acta cambió desde que se abrió. Cierra el formulario y vuelve a abrirla.');
+  }
+  const assetSnapshot = await getDocFromServer(doc(db, 'assets', current.assetId));
+  if (!assetSnapshot.exists()) throw new Error('No se encontró el equipo vinculado en Inventario.');
+  const asset = assetSnapshot.data() as Asset;
+  if (asset.isDeleted || asset.siteId !== current.siteId) throw new Error('El equipo ya no está disponible en la sede de esta acta.');
+  if (typeof asset.serial !== 'string' || !asset.serial.trim() || asset.serial.length > 150) {
+    throw new Error('El serial en Inventario no es válido. Corrígelo antes de continuar.');
+  }
+  if (typeof current.assetSnapshot?.serial !== 'string') throw new Error('El acta no tiene un serial anterior válido; requiere revisión.');
+  return { before: current.assetSnapshot.serial, after: asset.serial,
+    expectedStatus: current.status as 'draft' | 'issued', expectedRevision: current.contentRevision ?? 1 };
+};
+
 export const updateActContent = async (
   id: string,
-  data: Pick<Act, 'recipient' | 'observations' | 'documentDetails'>,
+  data: Pick<Act, 'recipient' | 'observations' | 'documentDetails'> | null,
   reason: string,
   actorUid?: string,
+  serialChange?: ActSerialChange,
 ) => {
+  if ((serialChange && data) || (!serialChange && !data)) throw new Error('La corrección de serial debe guardarse por separado.');
   const resolvedActorUid = resolveActorUid(actorUid);
   const actRef = doc(db, 'acts', id);
   const revisionRef = doc(collection(db, 'acts', id, 'revisions'));
@@ -629,6 +657,18 @@ export const updateActContent = async (
     if (current.status === 'issued' && editReason.length < 5) {
       throw new Error('Indique un motivo de al menos 5 caracteres para corregir el acta emitida.');
     }
+    if (serialChange) {
+      if (current.status !== serialChange.expectedStatus || (current.contentRevision ?? 1) !== serialChange.expectedRevision
+          || current.assetSnapshot?.serial !== serialChange.before || serialChange.before === serialChange.after) {
+        throw new Error('El acta cambió. Cierra y vuelve a abrir el formulario antes de comparar el serial.');
+      }
+      const assetSnapshot = await transaction.get(doc(db, 'assets', current.assetId));
+      const asset = assetSnapshot.exists() ? assetSnapshot.data() as Asset : null;
+      if (!asset || asset.isDeleted || asset.siteId !== current.siteId || typeof asset.serial !== 'string'
+          || !asset.serial.trim() || asset.serial.length > 150 || asset.serial !== serialChange.after) {
+        throw new Error('El serial o la sede del equipo cambió en Inventario. Compara el serial nuevamente.');
+      }
+    }
 
     const now = Date.now();
     const revision = (current.contentRevision || 1) + 1;
@@ -637,16 +677,16 @@ export const updateActContent = async (
       observations: current.observations || '',
       documentDetails: current.documentDetails || {},
     };
-    const after = {
+    const after = data ? {
       recipient: data.recipient,
       observations: data.observations || '',
       documentDetails: data.documentDetails || {},
-    };
-    if (stableJson(before) === stableJson(after)) {
+    } : before;
+    if (stableJson(before) === stableJson(after) && !serialChange) {
       throw new Error('No hay cambios por guardar. Modifica algún dato antes de guardar.');
     }
     const update: Record<string, unknown> = {
-      ...after,
+      ...(serialChange ? {} : after),
       contentRevision: revision,
       lastEditId: revisionRef.id,
       lastEditedAt: now,
@@ -655,6 +695,7 @@ export const updateActContent = async (
       updatedAt: now,
       updatedByUid: resolvedActorUid,
     };
+    if (serialChange) update.assetSnapshot = { ...current.assetSnapshot, serial: serialChange.after };
 
     if (current.status === 'issued') {
       Object.assign(update, {
@@ -676,8 +717,7 @@ export const updateActContent = async (
       reason: editReason,
       fromStatus: current.status,
       toStatus: current.status === 'issued' ? 'draft' : current.status,
-      before,
-      after,
+      ...(serialChange ? { kind: 'asset_serial', serialChange: { before: serialChange.before, after: serialChange.after } } : { before, after }),
       createdAt: now,
       createdByUid: resolvedActorUid,
     });

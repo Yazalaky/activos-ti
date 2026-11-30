@@ -47,7 +47,7 @@ import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import { useAuth } from '../auth/AuthContext';
 import { auth } from '../firebaseAuth';
-import { addAct, getActs, getActTemplates, getAssets, getSites, updateActContent } from '../services/api';
+import { addAct, compareActSerialWithInventory, getActs, getActTemplates, getAssets, getSites, updateActContent } from '../services/api';
 import { uploadFileToStorage } from '../services/storageUpload';
 import { generateActPdf } from '../services/actPdf';
 import { confirmSignedActPdf } from '../services/actSignedPdf';
@@ -170,6 +170,7 @@ const Acts = () => {
   const [checkingAvailability, setCheckingAvailability] = useState(false);
   const [creating, setCreating] = useState(false);
   const [editingAct, setEditingAct] = useState<Act | null>(null);
+  const [checkingSerial, setCheckingSerial] = useState(false);
   const [editReason, setEditReason] = useState('');
   const [createCompanyId, setCreateCompanyId] = useState('');
   const [createSiteId, setCreateSiteId] = useState('');
@@ -196,7 +197,7 @@ const Acts = () => {
   const [replacementReason, setReplacementReason] = useState('');
   const [generatingActId, setGeneratingActId] = useState<string | null>(null);
 
-  const [snackbar, setSnackbar] = useState<{ open: boolean; message: string; severity: 'success' | 'warning' | 'error' }>({
+  const [snackbar, setSnackbar] = useState<{ open: boolean; message: string; severity: 'success' | 'info' | 'warning' | 'error' }>({
     open: false,
     message: '',
     severity: 'success',
@@ -310,6 +311,40 @@ const Acts = () => {
       discountSources: { ...defaults.discountSources, ...details.discountSources },
     });
     setCreateOpen(true);
+  };
+
+  const compareSerial = async () => {
+    if (!editingAct || checkingSerial || creating) return;
+    setCheckingSerial(true);
+    try {
+      const comparison = await compareActSerialWithInventory(editingAct);
+      if (comparison.before === comparison.after) {
+        setSnackbar({ open: true, message: 'El serial del acta ya coincide con Inventario.', severity: 'info' });
+        return;
+      }
+      const notice = editingAct.status === 'issued'
+        ? '\nAl guardar la corrección, el acta volverá a borrador y deberás generar un PDF nuevo.' : '';
+      if (!window.confirm(`Serial en el acta: ${comparison.before}\nSerial actual en Inventario: ${comparison.after}\n\n¿Actualizar únicamente el serial ahora?${notice}\n\nSe cerrará el formulario; los demás cambios no guardados no se aplicarán.`)) return;
+      let reason = 'Actualizar serial desde Inventario';
+      if (editingAct.status === 'issued') {
+        const input = window.prompt('Indica el motivo de la corrección del serial (mínimo 5 caracteres):');
+        if (input === null) return;
+        reason = input.trim();
+        if (reason.length < 5 || reason.length > 500) {
+          setSnackbar({ open: true, message: 'El motivo debe tener entre 5 y 500 caracteres.', severity: 'warning' });
+          return;
+        }
+      }
+      await updateActContent(editingAct.id, null, reason, profile?.uid, comparison);
+      setCreateOpen(false);
+      setEditingAct(null);
+      setSnackbar({ open: true, message: editingAct.status === 'issued'
+        ? 'Serial actualizado. El acta volvió a borrador; genera un nuevo PDF.'
+        : 'Serial del acta actualizado desde Inventario.', severity: 'success' });
+      try { await load(); } catch (error) { console.warn('No se pudo actualizar la lista de actas:', error); }
+    } catch (error) {
+      setSnackbar({ open: true, message: error instanceof Error ? error.message : 'No se pudo consultar el serial en Inventario.', severity: 'error' });
+    } finally { setCheckingSerial(false); }
   };
 
   const handleSaveCreate = async (e: React.FormEvent) => {
@@ -954,7 +989,7 @@ const Acts = () => {
 
       <Dialog
         open={createOpen}
-        onClose={() => !creating && setCreateOpen(false)}
+        onClose={() => !creating && !checkingSerial && setCreateOpen(false)}
         fullWidth
         maxWidth="md"
         PaperProps={{ sx: { borderRadius: { xs: '12px', sm: '18px' }, maxHeight: { xs: 'calc(100% - 24px)', sm: '92vh' }, m: { xs: 1.5, sm: 4 } } }}
@@ -1109,6 +1144,15 @@ const Acts = () => {
                   Empresa: {companyLabel(createCompanyId)} · Sede: {selectedSite?.name} · Activo: {selectedAsset.fixedAssetId}. Los datos del equipo se copiarán automáticamente.
                 </Alert>
               )}
+
+              {editingAct && <Alert severity="info">
+                <Typography variant="body2">Serial guardado en el acta: <strong>{editingAct.assetSnapshot?.serial || 'Sin serial'}</strong></Typography>
+                <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+                  <Button size="small" variant="outlined" onClick={() => void compareSerial()} disabled={!canWrite || creating || checkingSerial}>
+                    {checkingSerial ? 'Procesando...' : 'Actualizar serial desde Inventario'}
+                  </Button>
+                </Stack>
+              </Alert>}
 
               <Typography variant="subtitle1" sx={{ fontWeight: 900 }}>Director de unidad</Typography>
               {editingAct && !editingAct.documentDetails?.directorSnapshot && (
@@ -1313,8 +1357,8 @@ const Acts = () => {
             </Box>
 
             <DialogActions sx={{ position: 'sticky', bottom: 0, zIndex: 1, mt: 2, px: 1.5, py: 1, bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', borderRadius: '12px', boxShadow: 2 }}>
-              <Button onClick={() => setCreateOpen(false)} disabled={creating}>Cancelar</Button>
-              <Button type="submit" variant="contained" disabled={!canWrite || creating}>
+              <Button onClick={() => setCreateOpen(false)} disabled={creating || checkingSerial}>Cancelar</Button>
+              <Button type="submit" variant="contained" disabled={!canWrite || creating || checkingSerial}>
                 {editingAct ? 'Guardar cambios' : 'Guardar borrador'}
               </Button>
             </DialogActions>

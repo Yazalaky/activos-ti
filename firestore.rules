@@ -1109,6 +1109,60 @@ service cloud.firestore {
         && revision.createdByUid == request.auth.uid;
     }
 
+    // El serial se corrige por separado: solo se admite el valor vigente del
+    // mismo equipo y se registra una revisión atómica con ambos valores.
+    function actSerialUpdateValid(actId) {
+      let current = resource.data;
+      let next = request.resource.data;
+      let changed = next.diff(current).affectedKeys();
+      let revisionPath = /databases/$(database)/documents/acts/$(actId)/revisions/$(next.lastEditId);
+      let revision = getAfter(revisionPath).data;
+      let previousRevision = current.get('contentRevision', 1);
+      return current.status in ['draft', 'issued'] && next.status == 'draft'
+        && current.get('signedPdf', null) == null
+        && current.get('signatureMethod', null) in [null, '']
+        && current.assetSnapshot is map && next.assetSnapshot is map
+        && next.assetSnapshot.diff(current.assetSnapshot).affectedKeys().hasOnly(['serial'])
+        && next.assetSnapshot.serial != current.assetSnapshot.serial
+        && changed.hasOnly(['assetSnapshot', 'contentRevision', 'lastEditId', 'lastEditedAt', 'lastEditedByUid',
+          'lastEditReason', 'updatedAt', 'updatedByUid', 'status', 'issuedAt', 'generatedPdf', 'pdfUrl', 'pdfPath', 'pdfName', 'pdfContentType', 'pdfSize'])
+        && changed.hasAll(['assetSnapshot', 'contentRevision', 'lastEditId'])
+        && next.contentRevision is int && next.contentRevision == previousRevision + 1
+        && isNonEmptyString(next.lastEditId, 150)
+        && next.lastEditedAt is int && next.lastEditedAt > 0 && next.updatedAt == next.lastEditedAt
+        && next.lastEditedByUid == request.auth.uid
+        && next.lastEditReason is string && next.lastEditReason.size() >= 5 && next.lastEditReason.size() <= 500
+        && (current.status != 'issued' || (!next.keys().hasAny(['issuedAt'])
+          && next.get('generatedPdf', '__missing__') == null && next.get('pdfUrl', '__missing__') == null
+          && next.get('pdfPath', '__missing__') == null && next.get('pdfName', '__missing__') == null
+          && next.get('pdfContentType', '__missing__') == null && next.get('pdfSize', '__missing__') == null))
+        && !exists(revisionPath) && existsAfter(revisionPath)
+        && revision.kind == 'asset_serial' && revision.revision == next.contentRevision
+        && revision.reason == next.lastEditReason && revision.createdAt == next.lastEditedAt
+        && revision.createdByUid == request.auth.uid;
+    }
+
+    function actSerialRevisionCreateValid(actId, revisionId) {
+      let path = /databases/$(database)/documents/acts/$(actId);
+      let current = get(path).data;
+      let next = getAfter(path).data;
+      let data = request.resource.data;
+      let assetPath = /databases/$(database)/documents/assets/$(current.assetId);
+      let asset = getAfter(assetPath).data;
+      let serial = data.serialChange;
+      return data.keys().hasAll(['kind', 'actId', 'revision', 'reason', 'fromStatus', 'toStatus', 'serialChange', 'createdAt', 'createdByUid'])
+        && data.keys().hasOnly(['kind', 'actId', 'revision', 'reason', 'fromStatus', 'toStatus', 'serialChange', 'createdAt', 'createdByUid'])
+        && data.kind == 'asset_serial' && data.actId == actId
+        && data.revision == next.contentRevision && revisionId == next.lastEditId
+        && data.reason == next.lastEditReason && data.fromStatus == current.status && data.toStatus == next.status
+        && data.createdAt == next.lastEditedAt && data.createdByUid == request.auth.uid
+        && serial is map && serial.keys().hasAll(['before', 'after']) && serial.keys().hasOnly(['before', 'after'])
+        && serial.before == current.assetSnapshot.serial && serial.after == next.assetSnapshot.serial
+        && serial.before != serial.after && isNonEmptyString(serial.after, 150)
+        && existsAfter(assetPath) && asset.siteId == current.siteId
+        && asset.get('isDeleted', false) != true && asset.serial == serial.after;
+    }
+
     // Las correcciones solo cambian datos del receptor, contenido y auditoría.
     // Validar ese conjunto directamente evita repetir las comprobaciones de
     // archivos y ciclos de vida inalterados y superar el límite de expresiones.
@@ -1623,6 +1677,12 @@ service cloud.firestore {
         && auditUpdateValid()
         && (!request.resource.data.keys().hasAny(['isDeleted']) || request.resource.data.isDeleted != true || isAdmin());
       allow update: if !isLegacyActDocument()
+        && canCreateActOnSite(resource.data.siteId)
+        && actSerialUpdateValid(actId)
+        && auditUpdateValid()
+        && (!request.resource.data.keys().hasAny(['isDeleted']) || request.resource.data.isDeleted != true || isAdmin());
+      allow update: if !isLegacyActDocument()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['assetSnapshot'])
         && canWriteSite(resource.data.siteId)
         && canWriteSite(request.resource.data.siteId)
         && actDataValid()
@@ -1643,6 +1703,9 @@ service cloud.firestore {
         allow create: if exists(/databases/$(database)/documents/acts/$(actId))
           && canCreateActOnSite(get(/databases/$(database)/documents/acts/$(actId)).data.siteId)
           && actRevisionCreateValid(actId, revisionId);
+        allow create: if exists(/databases/$(database)/documents/acts/$(actId))
+          && canCreateActOnSite(get(/databases/$(database)/documents/acts/$(actId)).data.siteId)
+          && actSerialRevisionCreateValid(actId, revisionId);
         allow update, delete: if false;
       }
     }
