@@ -45,9 +45,10 @@ import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
 import AssignmentOutlinedIcon from '@mui/icons-material/AssignmentOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
+import BlockOutlinedIcon from '@mui/icons-material/BlockOutlined';
 import { useAuth } from '../auth/AuthContext';
 import { auth } from '../firebaseAuth';
-import { addAct, compareActSerialWithInventory, getActs, getActTemplates, getAssets, getSites, updateActContent } from '../services/api';
+import { addAct, compareActSerialWithInventory, getActs, getActTemplates, getAssets, getSites, updateActContent, voidAct } from '../services/api';
 import { uploadFileToStorage } from '../services/storageUpload';
 import { generateActPdf } from '../services/actPdf';
 import { confirmSignedActPdf } from '../services/actSignedPdf';
@@ -196,6 +197,9 @@ const Acts = () => {
   const [uploadMode, setUploadMode] = useState<'signed' | 'replace_signed'>('signed');
   const [replacementReason, setReplacementReason] = useState('');
   const [generatingActId, setGeneratingActId] = useState<string | null>(null);
+  const [voidTarget, setVoidTarget] = useState<Act | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+  const [voiding, setVoiding] = useState(false);
 
   const [snackbar, setSnackbar] = useState<{ open: boolean; message: string; severity: 'success' | 'info' | 'warning' | 'error' }>({
     open: false,
@@ -750,28 +754,57 @@ const Acts = () => {
     }
   };
 
+  const handleVoidAct = async () => {
+    if (!voidTarget || voiding) return;
+    if (voidReason.trim().length < 5) {
+      setSnackbar({ open: true, message: 'Indica un motivo de al menos 5 caracteres.', severity: 'warning' });
+      return;
+    }
+    try {
+      setVoiding(true);
+      await voidAct(voidTarget, voidReason, profile?.uid);
+      setVoidTarget(null);
+      setVoidReason('');
+      await load();
+      setSnackbar({ open: true, message: 'Acta anulada. Si no hay otra acta activa, el equipo vuelve a estar disponible.', severity: 'success' });
+    } catch (error) {
+      setSnackbar({ open: true, message: error instanceof Error ? error.message : 'No se pudo anular el acta.', severity: 'error' });
+    } finally {
+      setVoiding(false);
+    }
+  };
+
   const renderActStatus = (act: Act) => (
     <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap sx={{ minWidth: 0 }}>
       <Chip size="small" label={statusLabel[act.status]} color={statusColor(act.status) as any} sx={{ fontWeight: 700 }} />
       {isLegacyActPending(act) && <Chip size="small" label="Revisión pendiente" color="warning" variant="outlined" sx={{ height: 'auto', maxWidth: '100%', '& .MuiChip-label': { whiteSpace: 'normal', py: 0.25 } }} />}
       {act.signatureMethod === 'electronic' && <Chip size="small" label="Firma electrónica histórica" variant="outlined" sx={{ height: 'auto', maxWidth: '100%', '& .MuiChip-label': { whiteSpace: 'normal', py: 0.25 } }} />}
+      {act.status === 'void' && act.voidReason && <Typography variant="caption" sx={{ width: '100%', overflowWrap: 'anywhere' }}>
+        Motivo: {act.voidReason}<br />
+        {act.voidedAt?.toDate && <>Fecha: {act.voidedAt.toDate().toLocaleString('es-CO', { timeZone: 'America/Bogota' })}<br /></>}
+        Usuario (ID): {act.voidedByUid || '—'}
+      </Typography>}
     </Stack>
   );
 
   const renderActPdf = (act: Act) => (
-    <Button size="small" variant="text" startIcon={<OpenInNewOutlinedIcon />} disabled={!act.pdfUrl} onClick={() => {
+    <Button size="small" variant="text" startIcon={<OpenInNewOutlinedIcon />} disabled={!act.pdfUrl || act.status === 'void'} onClick={() => {
       if (act.pdfUrl) window.open(act.pdfUrl, '_blank', 'noopener,noreferrer');
     }}>Abrir PDF</Button>
   );
 
   const renderActActions = (act: Act, mobile = false) => {
     const canEdit = canWrite && ['draft', 'issued'].includes(act.status) && !isLegacyActPending(act);
+    const canVoid = canEdit && !act.signedPdf && !act.signatureMethod
+      && (profile?.accessScope !== 'sites' || Boolean(profile.siteIds?.includes(act.siteId)));
+    const openVoid = () => { setVoidReason(''); setVoidTarget(act); };
     if (mobile) {
       return (
         <Stack direction="row" spacing={0.5} useFlexGap flexWrap="wrap">
           {canEdit && <Button size="small" startIcon={<EditOutlinedIcon />} aria-label={act.status === 'issued' ? 'Corregir acta' : 'Editar borrador'} onClick={() => openEdit(act)}>{act.status === 'issued' ? 'Corregir' : 'Editar'}</Button>}
           {canEdit && <Button size="small" startIcon={<DescriptionOutlinedIcon />} aria-label="Imprimir acta" onClick={() => handleGeneratePdf(act)} disabled={generatingActId === act.id}>{generatingActId === act.id ? 'Preparando…' : 'Imprimir'}</Button>}
           {canEdit && <Button size="small" startIcon={<UploadFileOutlinedIcon />} aria-label="Cargar PDF firmado" onClick={() => openUpload(act, 'signed')}>Cargar firmado</Button>}
+          {canVoid && <Button size="small" color="error" startIcon={<BlockOutlinedIcon />} onClick={openVoid}>Anular</Button>}
           {act.status === 'signed' && act.signedPdf && canWrite && <Button size="small" startIcon={<UploadFileOutlinedIcon />} aria-label="Reemplazar PDF" onClick={() => openUpload(act, 'replace_signed')}>Reemplazar PDF</Button>}
         </Stack>
       );
@@ -781,6 +814,7 @@ const Acts = () => {
         {canEdit && <Tooltip title={act.status === 'issued' ? 'Corregir acta' : 'Editar borrador'}><IconButton size="small" aria-label={act.status === 'issued' ? 'Corregir acta' : 'Editar borrador'} onClick={() => openEdit(act)}><EditOutlinedIcon fontSize="small" /></IconButton></Tooltip>}
         {canEdit && <Tooltip title={generatingActId === act.id ? 'Preparando…' : 'Imprimir acta'}><span><IconButton size="small" aria-label="Imprimir acta" onClick={() => handleGeneratePdf(act)} disabled={generatingActId === act.id}><DescriptionOutlinedIcon fontSize="small" /></IconButton></span></Tooltip>}
         {canEdit && <Tooltip title="Cargar PDF firmado"><IconButton size="small" aria-label="Cargar PDF firmado" onClick={() => openUpload(act, 'signed')}><UploadFileOutlinedIcon fontSize="small" /></IconButton></Tooltip>}
+        {canVoid && <Tooltip title="Anular acta"><IconButton size="small" color="error" aria-label="Anular acta" onClick={openVoid}><BlockOutlinedIcon fontSize="small" /></IconButton></Tooltip>}
         {act.status === 'signed' && act.signedPdf && canWrite && <Tooltip title="Reemplazar PDF"><IconButton size="small" aria-label="Reemplazar PDF" onClick={() => openUpload(act, 'replace_signed')}><UploadFileOutlinedIcon fontSize="small" /></IconButton></Tooltip>}
       </Stack>
     );
@@ -900,7 +934,7 @@ const Acts = () => {
             <>
             <Box sx={{ display: { xs: 'none', lg: 'block' }, overflowX: 'auto' }}>
             <Table size="small" sx={{ minWidth: 850, tableLayout: 'fixed', '& .MuiTableCell-root': { px: 1.25, py: 1.25 }, '& .MuiTableCell-head': { fontWeight: 700, fontSize: '0.75rem', whiteSpace: 'nowrap' } }}>
-              <colgroup><col style={{ width: '24%' }} /><col style={{ width: '22%' }} /><col style={{ width: '20%' }} /><col style={{ width: '16%' }} /><col style={{ width: 120 }} /></colgroup>
+              <colgroup><col style={{ width: '24%' }} /><col style={{ width: '22%' }} /><col style={{ width: '20%' }} /><col style={{ width: '16%' }} /><col style={{ width: 160 }} /></colgroup>
               <TableHead>
                 <TableRow>
                   <TableCell sx={{ fontWeight: 900 }}>Activo</TableCell>
@@ -986,6 +1020,19 @@ const Acts = () => {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={Boolean(voidTarget)} onClose={() => !voiding && setVoidTarget(null)} fullWidth maxWidth="sm">
+        <DialogTitle>Anular acta {voidTarget?.fixedAssetIdSnapshot}</DialogTitle>
+        <DialogContent>
+          <Alert severity="warning" sx={{ mb: 2 }}>El acta quedará anulada y no podrá editarse ni imprimirse como vigente. Descarta las copias descargadas o impresas; no podemos retirarlas automáticamente.</Alert>
+          <TextField autoFocus fullWidth multiline minRows={2} label="Motivo de la anulación" value={voidReason}
+            onChange={(event) => setVoidReason(event.target.value)} disabled={voiding} required
+            inputProps={{ maxLength: 500 }} helperText="Obligatorio: entre 5 y 500 caracteres." />
+        </DialogContent>
+        <DialogActions><Button onClick={() => setVoidTarget(null)} disabled={voiding}>Cancelar</Button>
+          <Button color="error" variant="contained" onClick={() => void handleVoidAct()} disabled={voiding || voidReason.trim().length < 5}>{voiding ? 'Anulando…' : 'Confirmar anulación'}</Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog
         open={createOpen}

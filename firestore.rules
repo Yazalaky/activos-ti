@@ -1208,11 +1208,30 @@ service cloud.firestore {
         || signedAuditOnly
         || uploadedPdfReplacement
         || legacyReviewUpdate;
-      let voidRestricted = nextStatus != 'void' || isAdmin();
+      // La anulación solo puede hacerse por la regla específica con auditoría.
+      let voidRestricted = currentStatus != 'void' && nextStatus != 'void'
+        && !changed.hasAny(['voidReason', 'voidedAt', 'voidedByUid']);
       return transitionValid
         && (!changed.hasAny(['recipient', 'observations', 'documentDetails', 'contentRevision', 'lastEditId', 'lastEditedAt', 'lastEditedByUid', 'lastEditReason']) || actContentEditValid(actId))
         && signedLocked
         && voidRestricted;
+    }
+
+    function actVoidUpdateValid() {
+      let current = resource.data;
+      let next = request.resource.data;
+      let changed = next.diff(current).affectedKeys();
+      return current.status in ['draft', 'issued'] && next.status == 'void'
+        && current.get('isDeleted', false) != true
+        && current.get('signedPdf', null) == null
+        && current.get('signatureMethod', null) in [null, '']
+        && !current.keys().hasAny(['voidReason', 'voidedAt', 'voidedByUid'])
+        && changed.hasAll(['status', 'voidReason', 'voidedAt', 'voidedByUid'])
+        && changed.hasOnly(['status', 'voidReason', 'voidedAt', 'voidedByUid', 'updatedAt', 'updatedByUid'])
+        && next.voidReason is string && next.voidReason.matches('.*[^ ].*')
+        && next.voidReason.size() >= 5 && next.voidReason.size() <= 500
+        && next.voidedAt == request.time && next.voidedByUid == request.auth.uid
+        && auditUpdateValid();
     }
 
     function actLegacyReviewUpdateAllowed() {
@@ -1670,6 +1689,11 @@ service cloud.firestore {
       allow read: if canReadSite(resource.data.siteId);
       allow create: if canCreateActOnSite(request.resource.data.siteId)
         && actDraftCreateDataValid();
+      allow update: if request.resource.data.status == 'void'
+        && resource.data.status in ['draft', 'issued']
+        && !isLegacyActDocument()
+        && canCreateActOnSite(resource.data.siteId)
+        && actVoidUpdateValid();
       allow update: if !isLegacyActDocument()
         && canCreateActOnSite(resource.data.siteId)
         && actContentEditValid(actId)

@@ -11,6 +11,7 @@ import {
   orderBy,
   query,
   runTransaction,
+  serverTimestamp,
   setDoc,
   updateDoc,
   where,
@@ -605,6 +606,29 @@ export const addAct = (data: Omit<Act, 'id'>, actorUid?: string) => {
   return addDoc(collection(db, 'acts'), { ...data, createdAt: Date.now(), createdByUid: uid });
 };
 export const updateAct = (id: string, data: Partial<Act>, actorUid?: string) => updateDoc(doc(db, 'acts', id), { ...data, updatedAt: Date.now(), updatedByUid: actorUid });
+
+export const voidAct = async (act: Act, reason: string, actorUid?: string) => {
+  const uid = resolveActorUid(actorUid);
+  const trimmedReason = reason.trim();
+  if (trimmedReason.length < 5 || trimmedReason.length > 500) {
+    throw new Error('Indica un motivo de entre 5 y 500 caracteres.');
+  }
+  const ref = doc(db, 'acts', act.id);
+  await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists()) throw new Error('El acta ya no existe. Actualiza la lista.');
+    const current = snapshot.data() as Act;
+    if (!['draft', 'issued'].includes(current.status) || current.signedPdf || current.signatureMethod || current.isDeleted) {
+      throw new Error('El acta ya no se puede anular. Actualiza la lista.');
+    }
+    if (current.status !== act.status || current.siteId !== act.siteId || current.assetId !== act.assetId
+        || (current.contentRevision ?? 1) !== (act.contentRevision ?? 1)) {
+      throw new Error('El acta cambió desde que abriste la anulación. Actualiza la lista y vuelve a intentarlo.');
+    }
+    transaction.update(ref, { status: 'void', voidReason: trimmedReason, voidedAt: serverTimestamp(),
+      voidedByUid: uid, updatedAt: Date.now(), updatedByUid: uid });
+  });
+};
 export type ActSerialChange = { before: string; after: string; expectedStatus: 'draft' | 'issued'; expectedRevision: number };
 
 export const compareActSerialWithInventory = async (act: Act): Promise<ActSerialChange> => {

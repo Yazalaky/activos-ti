@@ -1,3 +1,5 @@
+import type { Timestamp } from 'firebase/firestore';
+
 export type Role = 'admin' | 'tech' | 'auditor' | 'management';
 export type AccessScope = 'global' | 'sites';
 
@@ -335,6 +337,9 @@ export interface Act extends AuditFields {
   companyNitSnapshot?: string;
   documentDetails?: ActDocumentDetails;
   status: ActStatus;
+  voidReason?: string;
+  voidedAt?: Timestamp;
+  voidedByUid?: string;
   generatedPdf?: ActPdfFile;
   signedPdf?: ActPdfFile;
   signedPdfHistory?: ActPdfHistoryEntry[];
