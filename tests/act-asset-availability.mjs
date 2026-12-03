@@ -1,6 +1,6 @@
 // Ejecutar con: node --experimental-strip-types tests/act-asset-availability.mjs
 import assert from 'node:assert/strict';
-import { assetAvailableForAct, assetIdsWithActiveActs, assetsForActSite } from '../utils/actAvailability.ts';
+import { assetAvailableForAct, assetIdsWithActiveActs, assetsForActSite, assetActIndicator } from '../utils/actAvailability.ts';
 
 const assignment = { assignedToName: 'Persona', assignedToPosition: 'Cargo', assignedToResponsible: 'Entrega' };
 const acts = [
@@ -26,4 +26,11 @@ assert.deepEqual(assetsForActSite(equipment, occupied, 'bogota').map((item) => i
 assert.deepEqual(assetsForActSite(equipment, occupied, 'bogota', '001').map((item) => item.id), ['001', '003'], 'editar conserva el activo del acta');
 assert.deepEqual(assetsForActSite(equipment, occupied, 'otra').map((item) => item.id), ['011']);
 assert.deepEqual(acts.map((act) => act.assetId), ['001', '002', '004', '005', '006', '007']);
+const oldAct = { id: 'old', assetId: 'a', status: 'signed', recipient: { fullName: 'Anterior' } };
+const newAct = { id: 'new', assetId: 'a', status: 'draft', previousActId: 'old', recipient: { fullName: 'Persona' } };
+assert.equal(assetActIndicator(asset('a'), [oldAct, newAct]), 'Acta pendiente de firma');
+assert.equal(assetActIndicator(asset('a'), [oldAct, { ...newAct, status: 'signed' }]), 'Acta firmada');
+assert.equal(assetActIndicator(asset('a'), [oldAct, { ...newAct, status: 'void' }]), 'Revisar responsable del acta');
+assert.equal(assetActIndicator(asset('a'), [oldAct, { ...newAct, previousActId: undefined }]), 'Revisar actas duplicadas');
+assert.equal(assetActIndicator(asset('a'), []), 'Sin acta vigente');
 console.log('PASS: se ocultan activos con actas vigentes, se permiten anuladas y se exige asignación completa');

@@ -6,11 +6,15 @@ const { onCall, HttpsError } = require('firebase-functions/v2/https');
 const { defineString } = require('firebase-functions/params');
 const { randomUUID } = require('crypto');
 const { creatorCanSign, signatureBytes, signatureDigest, validCreatorUid } = require('./actSignature');
+const { createHandover } = require('./actHandover');
 
 admin.initializeApp();
 const auth = getAuth();
 const db = getFirestore();
 const storage = getStorage();
+
+exports.changeActResponsibility = onCall({ region: 'us-central1', timeoutSeconds: 60, maxInstances: 10 },
+  async (request) => createHandover(db, request.auth?.uid, request.data));
 const actRendererUrl = defineString('ACT_RENDERER_URL');
 const actRendererCallerServiceAccount = `act-pdf-renderer-caller@${process.env.GCLOUD_PROJECT || process.env.GCP_PROJECT || 'gestion-ti-d18d1'}.iam.gserviceaccount.com`;
 
@@ -945,9 +949,10 @@ exports.confirmSignedActPdf = onCall({
     };
 
     await db.runTransaction(async (transaction) => {
-      const [currentActSnapshot, currentUserSnapshot] = await Promise.all([
+      const [currentActSnapshot, currentUserSnapshot, handoverLockSnapshot] = await Promise.all([
         transaction.get(actRef),
         transaction.get(userRef),
+        mode === 'replace_signed' ? transaction.get(db.collection('actHandoverLocks').doc(actId)) : Promise.resolve(null),
       ]);
       if (!currentActSnapshot.exists) throw new HttpsError('not-found', 'El acta ya no existe.');
       const currentAct = currentActSnapshot.data() || {};
@@ -984,6 +989,9 @@ exports.confirmSignedActPdf = onCall({
           updatedByUid: uid,
         };
       } else {
+        if (handoverLockSnapshot?.exists) {
+          throw new HttpsError('failed-precondition', 'El acta es histórica y su PDF firmado debe conservarse.');
+        }
         if (currentAct.status !== 'signed' || !currentAct.signedPdf) {
           throw new HttpsError('failed-precondition', 'No se encontró un PDF firmado que pueda reemplazarse.');
         }

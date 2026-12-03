@@ -19,7 +19,7 @@ import {
 import { auth } from '../firebaseAuth';
 import { db } from '../firebaseDb';
 import { getInvoicePaymentReceipts } from './invoicePayments';
-import type { Act, ActTemplate, Activity, Asset, Assignment, GoogleOneAccount, Invoice, Quote, Site, Supplier, SupplierContract, SupplierContractDocument, Maintenance } from '../types';
+import type { Act, ActTemplate, Activity, Asset, Assignment, GoogleOneAccount, Invoice, Quote, Site, Supplier, SupplierContract, SupplierContractDocument, Maintenance, ResponsibilityVerification } from '../types';
 
 export interface QueryFilters {
   siteId?: string;
@@ -125,6 +125,31 @@ export const updateSite = (id: string, data: Partial<Site>, actorUid?: string) =
 
 // ASSETS
 export const getAssets = () => fetchCollection<Asset>('assets', 'siteId');
+
+export const getResponsibilityVerifications = async (): Promise<ResponsibilityVerification[]> => {
+  const access = await getAccessContext();
+  if (!access.active || (!access.global && !access.siteIds.length)) throw new Error('No se pudo verificar el acceso a las sedes.');
+  const constraints = access.global ? [] : [where('siteId', 'in', access.siteIds)];
+  const snapshot = await getDocsFromServer(query(collection(db, 'responsibilityVerifications'), ...constraints));
+  return snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as ResponsibilityVerification));
+};
+
+export const confirmResponsibility = async (asset: Asset, actorUid?: string) => {
+  const uid = resolveActorUid(actorUid);
+  const assetRef = doc(db, 'assets', asset.id);
+  const verificationRef = doc(db, 'responsibilityVerifications', asset.id);
+  await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(assetRef);
+    if (!snapshot.exists()) throw new Error('El equipo ya no existe.');
+    const current = snapshot.data() as Asset;
+    if (current.isDeleted || current.status !== 'asignado' || current.siteId !== asset.siteId || !current.currentAssignment
+        || stableJson(current.currentAssignment) !== stableJson(asset.currentAssignment)) {
+      throw new Error('La asignación cambió; actualiza el listado y verifica de nuevo.');
+    }
+    transaction.set(verificationRef, { siteId: current.siteId, assignment: current.currentAssignment,
+      verifiedAt: serverTimestamp(), verifiedByUid: uid });
+  });
+};
 
 export const addAsset = async (data: Omit<Asset, 'id' | 'fixedAssetId'>, actorUid?: string) => {
   const resolvedActorUid = resolveActorUid(actorUid);
