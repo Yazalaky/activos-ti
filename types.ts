@@ -59,6 +59,14 @@ export interface Assignment {
   assignedToDoc?: string; // Opcional (legacy)
 }
 
+export interface ResponsibilityVerification {
+  id: string;
+  siteId: string;
+  assignment: Assignment;
+  verifiedAt: Timestamp;
+  verifiedByUid: string;
+}
+
 export interface Asset extends AuditFields {
   id: string;
   fixedAssetId: string; // Nuevo: Auto-generado (ej: MBOG-001)
@@ -337,6 +345,9 @@ export interface Act extends AuditFields {
   companyNitSnapshot?: string;
   documentDetails?: ActDocumentDetails;
   status: ActStatus;
+  previousActId?: string;
+  handoverRecordedAt?: number;
+  handoverDate?: string | null;
   voidReason?: string;
   voidedAt?: Timestamp;
   voidedByUid?: string;

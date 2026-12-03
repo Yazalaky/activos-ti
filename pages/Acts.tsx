@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link as RouterLink } from 'react-router-dom';
+import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import {
   Alert,
   Box,
@@ -46,12 +46,14 @@ import AssignmentOutlinedIcon from '@mui/icons-material/AssignmentOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import BlockOutlinedIcon from '@mui/icons-material/BlockOutlined';
+import PersonAddAltOutlinedIcon from '@mui/icons-material/PersonAddAltOutlined';
 import { useAuth } from '../auth/AuthContext';
 import { auth } from '../firebaseAuth';
 import { addAct, compareActSerialWithInventory, getActs, getActTemplates, getAssets, getSites, updateActContent, voidAct } from '../services/api';
 import { uploadFileToStorage } from '../services/storageUpload';
 import { generateActPdf } from '../services/actPdf';
 import { confirmSignedActPdf } from '../services/actSignedPdf';
+import { changeActResponsibility } from '../services/actHandover';
 import { ACT_COMPANIES, companyLabel } from '../services/actTemplates';
 import { isLegacyActPending } from '../services/actLegacy';
 import type { Act, ActDocumentDetails, ActStatus, ActTemplate, Asset, Site, SiteDirector } from '../types';
@@ -153,6 +155,7 @@ const requestedSoftwareOptions: Array<{ key: keyof ActDocumentDetails['requested
 
 const Acts = () => {
   const { role, profile } = useAuth();
+  const [searchParams] = useSearchParams();
   const theme = useTheme();
   const canWrite = role === 'admin' || role === 'tech';
   const { types: assetTypes, ready: assetTypesReady, error: assetTypesError } = useAssetTypes();
@@ -163,7 +166,7 @@ const Acts = () => {
   const [templates, setTemplates] = useState<ActTemplate[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const [filterText, setFilterText] = useState('');
+  const [filterText, setFilterText] = useState(() => searchParams.get('buscar') || '');
   const [filterStatus, setFilterStatus] = useState<ActStatus | ''>('');
   const [filterSiteId, setFilterSiteId] = useState('');
 
@@ -197,6 +200,10 @@ const Acts = () => {
   const [uploadMode, setUploadMode] = useState<'signed' | 'replace_signed'>('signed');
   const [replacementReason, setReplacementReason] = useState('');
   const [generatingActId, setGeneratingActId] = useState<string | null>(null);
+  const [handoverAct, setHandoverAct] = useState<Act | null>(null);
+  const [handoverRecipient, setHandoverRecipient] = useState({ fullName: '', position: '', documentNumber: '', email: '', area: '', phone: '', extension: '', networkUser: '' });
+  const [handoverDate, setHandoverDate] = useState('');
+  const [handoverBusy, setHandoverBusy] = useState(false);
   const [voidTarget, setVoidTarget] = useState<Act | null>(null);
   const [voidReason, setVoidReason] = useState('');
   const [voiding, setVoiding] = useState(false);
@@ -777,6 +784,8 @@ const Acts = () => {
   const renderActStatus = (act: Act) => (
     <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap sx={{ minWidth: 0 }}>
       <Chip size="small" label={statusLabel[act.status]} color={statusColor(act.status) as any} sx={{ fontWeight: 700 }} />
+      {acts.some((other) => !other.isDeleted && other.previousActId === act.id) && <Chip size="small" label="Histórica" variant="outlined" />}
+      {act.previousActId && ['draft', 'issued'].includes(act.status) && <Chip size="small" label="Firma pendiente" color="warning" variant="outlined" />}
       {isLegacyActPending(act) && <Chip size="small" label="Revisión pendiente" color="warning" variant="outlined" sx={{ height: 'auto', maxWidth: '100%', '& .MuiChip-label': { whiteSpace: 'normal', py: 0.25 } }} />}
       {act.signatureMethod === 'electronic' && <Chip size="small" label="Firma electrónica histórica" variant="outlined" sx={{ height: 'auto', maxWidth: '100%', '& .MuiChip-label': { whiteSpace: 'normal', py: 0.25 } }} />}
       {act.status === 'void' && act.voidReason && <Typography variant="caption" sx={{ width: '100%', overflowWrap: 'anywhere' }}>
@@ -793,9 +802,36 @@ const Acts = () => {
     }}>Abrir PDF</Button>
   );
 
+  const beginHandover = (act: Act) => {
+    setHandoverRecipient({ fullName: '', position: '', documentNumber: '', email: '', area: '', phone: '', extension: '', networkUser: '' });
+    setHandoverDate('');
+    setHandoverAct(act);
+  };
+
+  const saveHandover = async () => {
+    if (!handoverAct || handoverBusy) return;
+    try {
+      setHandoverBusy(true);
+      const asset = assets.find((item) => item.id === handoverAct.assetId);
+      const site = sites.find((item) => item.id === handoverAct.siteId);
+      if (!asset || !site) throw new Error('No se encontraron los datos del equipo o la sede. Actualiza la lista.');
+      await changeActResponsibility(handoverAct.id, handoverRecipient, asset.updatedAt ?? null, site.updatedAt ?? null, handoverDate);
+      setHandoverAct(null);
+      await load();
+      setSnackbar({ open: true, severity: 'success', message: 'Responsable actualizado y nueva acta creada en borrador. Revisa accesorios y condiciones antes de imprimir.' });
+    } catch (error) {
+      setSnackbar({ open: true, severity: 'error', message: error instanceof Error ? error.message : 'No se pudo cambiar el responsable.' });
+    } finally { setHandoverBusy(false); }
+  };
+
   const renderActActions = (act: Act, mobile = false) => {
     const canEdit = canWrite && ['draft', 'issued'].includes(act.status) && !isLegacyActPending(act);
     const canVoid = canEdit && !act.signedPdf && !act.signatureMethod
+      && (profile?.accessScope !== 'sites' || Boolean(profile.siteIds?.includes(act.siteId)));
+    const isSuperseded = acts.some((other) => !other.isDeleted && other.status !== 'void' && other.previousActId === act.id);
+    const isHistorical = acts.some((other) => !other.isDeleted && other.previousActId === act.id);
+    const canHandover = canWrite && act.status === 'signed' && !isSuperseded
+      && (act.documentDetails?.discountSignatureCount ?? 1) === 1
       && (profile?.accessScope !== 'sites' || Boolean(profile.siteIds?.includes(act.siteId)));
     const openVoid = () => { setVoidReason(''); setVoidTarget(act); };
     if (mobile) {
@@ -805,7 +841,8 @@ const Acts = () => {
           {canEdit && <Button size="small" startIcon={<DescriptionOutlinedIcon />} aria-label="Imprimir acta" onClick={() => handleGeneratePdf(act)} disabled={generatingActId === act.id}>{generatingActId === act.id ? 'Preparando…' : 'Imprimir'}</Button>}
           {canEdit && <Button size="small" startIcon={<UploadFileOutlinedIcon />} aria-label="Cargar PDF firmado" onClick={() => openUpload(act, 'signed')}>Cargar firmado</Button>}
           {canVoid && <Button size="small" color="error" startIcon={<BlockOutlinedIcon />} onClick={openVoid}>Anular</Button>}
-          {act.status === 'signed' && act.signedPdf && canWrite && <Button size="small" startIcon={<UploadFileOutlinedIcon />} aria-label="Reemplazar PDF" onClick={() => openUpload(act, 'replace_signed')}>Reemplazar PDF</Button>}
+          {canHandover && <Button size="small" startIcon={<PersonAddAltOutlinedIcon />} onClick={() => beginHandover(act)}>Cambiar responsable</Button>}
+          {act.status === 'signed' && act.signedPdf && canWrite && !isHistorical && <Button size="small" startIcon={<UploadFileOutlinedIcon />} aria-label="Reemplazar PDF" onClick={() => openUpload(act, 'replace_signed')}>Reemplazar PDF</Button>}
         </Stack>
       );
     }
@@ -815,7 +852,8 @@ const Acts = () => {
         {canEdit && <Tooltip title={generatingActId === act.id ? 'Preparando…' : 'Imprimir acta'}><span><IconButton size="small" aria-label="Imprimir acta" onClick={() => handleGeneratePdf(act)} disabled={generatingActId === act.id}><DescriptionOutlinedIcon fontSize="small" /></IconButton></span></Tooltip>}
         {canEdit && <Tooltip title="Cargar PDF firmado"><IconButton size="small" aria-label="Cargar PDF firmado" onClick={() => openUpload(act, 'signed')}><UploadFileOutlinedIcon fontSize="small" /></IconButton></Tooltip>}
         {canVoid && <Tooltip title="Anular acta"><IconButton size="small" color="error" aria-label="Anular acta" onClick={openVoid}><BlockOutlinedIcon fontSize="small" /></IconButton></Tooltip>}
-        {act.status === 'signed' && act.signedPdf && canWrite && <Tooltip title="Reemplazar PDF"><IconButton size="small" aria-label="Reemplazar PDF" onClick={() => openUpload(act, 'replace_signed')}><UploadFileOutlinedIcon fontSize="small" /></IconButton></Tooltip>}
+        {canHandover && <Tooltip title="Cambiar responsable"><IconButton size="small" aria-label="Cambiar responsable" onClick={() => beginHandover(act)}><PersonAddAltOutlinedIcon fontSize="small" /></IconButton></Tooltip>}
+        {act.status === 'signed' && act.signedPdf && canWrite && !isHistorical && <Tooltip title="Reemplazar PDF"><IconButton size="small" aria-label="Reemplazar PDF" onClick={() => openUpload(act, 'replace_signed')}><UploadFileOutlinedIcon fontSize="small" /></IconButton></Tooltip>}
       </Stack>
     );
   };
@@ -1020,6 +1058,28 @@ const Acts = () => {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={Boolean(handoverAct)} onClose={() => !handoverBusy && setHandoverAct(null)} fullWidth maxWidth="sm">
+        <DialogTitle>Cambiar responsable · {handoverAct?.fixedAssetIdSnapshot}</DialogTitle>
+        <DialogContent>
+          <Alert severity="info" sx={{ mb: 2 }}>El acta firmada anterior se conserva. Se registrará el cambio y se creará un borrador con datos actuales del equipo y accesorios del acta anterior; revísalos antes de imprimir.</Alert>
+          {handoverAct && <Box sx={{ mb: 2 }}>
+            <Typography variant="body2"><strong>Equipo actual:</strong> {assets.find((asset) => asset.id === handoverAct.assetId)?.brand || '—'} {assets.find((asset) => asset.id === handoverAct.assetId)?.model || ''} · Serial: {assets.find((asset) => asset.id === handoverAct.assetId)?.serial || '—'}</Typography>
+            <Typography variant="body2"><strong>Accesorios del acta anterior:</strong> cargador {handoverAct.documentDetails?.charger || '—'}, mouse {handoverAct.documentDetails?.mouse || '—'}, monitor {handoverAct.documentDetails?.monitor || '—'}, teclado {handoverAct.documentDetails?.keyboard || '—'}.</Typography>
+            <Typography variant="caption" color="text.secondary">Después de crear el borrador puedes corregir accesorios, software y condiciones antes de generar el PDF.</Typography>
+          </Box>}
+          <Stack spacing={2} sx={{ pt: 1 }}>
+            {([['fullName', 'Nombre completo'], ['position', 'Cargo'], ['documentNumber', 'Documento de identidad'], ['email', 'Correo'], ['area', 'Área'], ['phone', 'Teléfono'], ['extension', 'Extensión'], ['networkUser', 'Usuario de red']] as const).map(([key, label]) =>
+              <TextField key={key} label={label} value={handoverRecipient[key]} required={['fullName', 'position', 'documentNumber'].includes(key)}
+                onChange={(event) => setHandoverRecipient((value) => ({ ...value, [key]: event.target.value }))} disabled={handoverBusy} fullWidth />)}
+            <TextField label="Fecha real de entrega (opcional)" type="date" InputLabelProps={{ shrink: true }} value={handoverDate}
+              onChange={(event) => setHandoverDate(event.target.value)} disabled={handoverBusy} helperText="Déjala vacía si se desconoce; se registra por separado la fecha del cambio." />
+          </Stack>
+        </DialogContent>
+        <DialogActions><Button disabled={handoverBusy} onClick={() => setHandoverAct(null)}>Cancelar</Button>
+          <Button variant="contained" disabled={handoverBusy || !handoverRecipient.fullName.trim() || !handoverRecipient.position.trim() || !handoverRecipient.documentNumber.trim()}
+            onClick={() => void saveHandover()}>{handoverBusy ? 'Guardando…' : 'Cambiar y crear borrador'}</Button></DialogActions>
+      </Dialog>
 
       <Dialog open={Boolean(voidTarget)} onClose={() => !voiding && setVoidTarget(null)} fullWidth maxWidth="sm">
         <DialogTitle>Anular acta {voidTarget?.fixedAssetIdSnapshot}</DialogTitle>

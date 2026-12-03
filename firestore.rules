@@ -1198,6 +1198,7 @@ service cloud.firestore {
         || (legacyReviewUpdate && nextStatus in ['draft', 'issued', 'signed']);
       let signedAuditOnly = changed.hasOnly(['updatedAt', 'updatedByUid', 'isDeleted', 'deletedAt', 'deletedByUid']);
       let uploadedPdfReplacement = currentStatus == 'signed'
+        && !exists(/databases/$(database)/documents/actHandoverLocks/$(actId))
         && current.keys().hasAny(['signatureMethod'])
         && current.signatureMethod in ['uploaded_pdf', 'electronic']
         && next.keys().hasAny(['signatureMethod'])
@@ -1212,6 +1213,7 @@ service cloud.firestore {
       let voidRestricted = currentStatus != 'void' && nextStatus != 'void'
         && !changed.hasAny(['voidReason', 'voidedAt', 'voidedByUid']);
       return transitionValid
+        && !changed.hasAny(['previousActId', 'handoverRecordedAt', 'handoverDate'])
         && (!changed.hasAny(['recipient', 'observations', 'documentDetails', 'contentRevision', 'lastEditId', 'lastEditedAt', 'lastEditedByUid', 'lastEditReason']) || actContentEditValid(actId))
         && signedLocked
         && voidRestricted;
@@ -1545,6 +1547,23 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Confirmación explícita de la asignación vigente. Nunca se crea al abrir una ficha.
+    match /responsibilityVerifications/{assetId} {
+      allow read: if canReadSite(resource.data.siteId);
+      allow create, update: if request.resource.data.keys().hasOnly(['siteId', 'assignment', 'verifiedAt', 'verifiedByUid'])
+        && request.resource.data.keys().hasAll(['siteId', 'assignment', 'verifiedAt', 'verifiedByUid'])
+        && canWriteSite(request.resource.data.siteId)
+        && exists(/databases/$(database)/documents/assets/$(assetId))
+        && get(/databases/$(database)/documents/assets/$(assetId)).data.siteId == request.resource.data.siteId
+        && get(/databases/$(database)/documents/assets/$(assetId)).data.status == 'asignado'
+        && get(/databases/$(database)/documents/assets/$(assetId)).data.get('isDeleted', false) != true
+        && get(/databases/$(database)/documents/assets/$(assetId)).data.currentAssignment is map
+        && request.resource.data.assignment == get(/databases/$(database)/documents/assets/$(assetId)).data.currentAssignment
+        && request.resource.data.verifiedAt == request.time
+        && request.resource.data.verifiedByUid == request.auth.uid;
+      allow delete: if false;
+    }
+
     // ASSETS
     match /assets/{assetId} {
       allow read: if canReadSite(resource.data.siteId);
@@ -1682,6 +1701,11 @@ service cloud.firestore {
         && softDeleteValid()
         && (!request.resource.data.keys().hasAny(['isDeleted']) || request.resource.data.isDeleted != true || isAdmin());
       allow delete: if false;
+    }
+
+    // Un acta firmada con relevo se preserva; solo la función confiable crea el marcador.
+    match /actHandoverLocks/{actId} {
+      allow read, write: if false;
     }
 
     // ACTS (Actas de entrega)

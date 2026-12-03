@@ -1,4 +1,5 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { Link as RouterLink } from 'react-router-dom';
 import {
   Alert,
   Avatar,
@@ -51,9 +52,9 @@ import BuildOutlinedIcon from '@mui/icons-material/BuildOutlined';
 import TuneOutlinedIcon from '@mui/icons-material/TuneOutlined';
 import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
-import { addAsset, bulkDecommissionAssetsForSite, decommissionAsset, getAssets, getSites, moveAssetToSite, updateAsset, updateAssetAssignment, getMaintenances } from '../services/api';
+import { addAsset, bulkDecommissionAssetsForSite, decommissionAsset, getAssets, getSites, getActs, moveAssetToSite, updateAsset, updateAssetAssignment, getMaintenances, getResponsibilityVerifications, confirmResponsibility } from '../services/api';
 import { previewSiteInventoryReset, resetSiteInventory, type PreviewSiteInventoryResetOutput } from '../services/adminApi';
-import type { Asset, AssetType, Assignment, Site, Status, Maintenance } from '../types';
+import type { Act, Asset, AssetType, Assignment, Site, Status, Maintenance, ResponsibilityVerification } from '../types';
 import { uploadFileToStorage } from '../services/storageUpload';
 import { useAuth } from '../auth/AuthContext';
 import { deleteStoragePath } from '../services/storageFiles';
@@ -61,6 +62,8 @@ import { exportToCsv } from '../utils/exportCsv';
 import { printReport } from '../utils/printReport';
 import { compareSiteNames } from '../utils/sortSites';
 import { compareAssetCodes } from '../utils/sortAssets';
+import { nextVerificationDate, responsibilityVerificationStatus } from '../utils/responsibilityVerification';
+import { assetActIndicator } from '../utils/actAvailability';
 import { useAssetTypes } from '../hooks/useAssetTypes';
 import { assetTypeName, supportsAssetHardware, type AssetTypeOption } from '../utils/assetTypes';
 import AssetTypesDialog from '../components/AssetTypesDialog';
@@ -118,6 +121,7 @@ type AssetTableProps = {
   assets: Asset[];
   sites: Site[];
   types: AssetTypeOption[];
+  acts: Act[] | null;
   canWrite: boolean;
   onView: (asset: Asset) => void;
   onEdit: (asset: Asset) => void;
@@ -126,7 +130,7 @@ type AssetTableProps = {
   onDecommission: (asset: Asset) => void;
 };
 
-const AssetActions = ({ asset, canWrite, onView, onEdit, onAssign, onReturn, onDecommission }: Omit<AssetTableProps, 'assets' | 'sites' | 'types'> & { asset: Asset }) => (
+const AssetActions = ({ asset, canWrite, onView, onEdit, onAssign, onReturn, onDecommission }: Omit<AssetTableProps, 'assets' | 'sites' | 'types' | 'acts'> & { asset: Asset }) => (
   <Stack direction="row" useFlexGap spacing={0.5} alignItems="center" justifyContent="flex-end" flexWrap="nowrap">
     <Tooltip title="Ver detalle">
       <IconButton onClick={() => onView(asset)} aria-label={`Ver detalle de ${asset.fixedAssetId || 'activo'}`} size="small"><VisibilityOutlinedIcon fontSize="small" /></IconButton>
@@ -146,6 +150,8 @@ const AssetActions = ({ asset, canWrite, onView, onEdit, onAssign, onReturn, onD
             <IconButton onClick={() => onReturn(asset)} aria-label={`Retornar ${asset.fixedAssetId || 'activo'} a bodega`} size="small"><KeyboardReturnOutlinedIcon fontSize="small" /></IconButton>
           </Tooltip>
         )}
+        {asset.status === 'asignado' && <Tooltip title="Actas y cambio de responsable"><IconButton component={RouterLink}
+          to={`/acts?buscar=${encodeURIComponent(asset.fixedAssetId)}`} aria-label={`Actas de ${asset.fixedAssetId}`} size="small"><PersonAddAltOutlinedIcon fontSize="small" /></IconButton></Tooltip>}
         <Button onClick={() => onDecommission(asset)} aria-label={`Dar de baja ${asset.fixedAssetId || 'activo'}`} size="small" variant="outlined" color="error" startIcon={<BlockOutlinedIcon />} sx={{ minWidth: 0, whiteSpace: 'nowrap' }}>Baja</Button>
       </>
     )}
@@ -165,15 +171,16 @@ const assetSectionSx = {
   height: '100%',
 };
 
-const AssetStatus = ({ asset }: { asset: Asset }) => (
+const AssetStatus = ({ asset, acts }: { asset: Asset; acts: Act[] | null }) => (
   <Stack spacing={0.5} alignItems="flex-start" sx={{ minWidth: 0 }}>
     <Chip size="small" label={statusLabel[asset.status]} color={statusColor(asset.status) as any} sx={{ fontWeight: 700, fontSize: '0.72rem', maxWidth: '100%' }} />
     {asset.currentAssignment && <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>Asignado a: {asset.currentAssignment.assignedToName}</Typography>}
+    {asset.status === 'asignado' && acts && <Typography variant="caption" color="text.secondary">{assetActIndicator(asset, acts)}</Typography>}
     {asset.status === 'baja' && asset.decommissionReason && <Typography variant="caption" color="error.main" sx={{ maxWidth: 240, overflowWrap: 'anywhere' }}>{asset.decommissionReason}</Typography>}
   </Stack>
 );
 
-const AssetTable = React.memo(function AssetTable({ assets, sites, types, canWrite, onView, onEdit, onAssign, onReturn, onDecommission }: AssetTableProps) {
+const AssetTable = React.memo(function AssetTable({ assets, sites, types, acts, canWrite, onView, onEdit, onAssign, onReturn, onDecommission }: AssetTableProps) {
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(25);
   const visibleAssets = assets.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage);
@@ -238,7 +245,7 @@ const AssetTable = React.memo(function AssetTable({ assets, sites, types, canWri
                 </Typography>
               </TableCell>
               <TableCell>
-                <AssetStatus asset={asset} />
+                <AssetStatus asset={asset} acts={acts} />
               </TableCell>
               <TableCell align="right">
                 <AssetActions asset={asset} canWrite={canWrite} onView={onView} onEdit={onEdit} onAssign={onAssign} onReturn={onReturn} onDecommission={onDecommission} />
@@ -269,7 +276,7 @@ const AssetTable = React.memo(function AssetTable({ assets, sites, types, canWri
                 <Typography variant="subtitle2" color="primary.main" sx={{ fontWeight: 750, overflowWrap: 'anywhere' }}>{asset.fixedAssetId || 'PEND'}</Typography>
                 <Typography variant="caption" color="text.secondary">{assetTypeName(asset.type, types)}</Typography>
               </Box>
-              <AssetStatus asset={asset} />
+              <AssetStatus asset={asset} acts={acts} />
             </Stack>
             <Typography variant="body2" sx={{ fontWeight: 700, mt: 1.25, overflowWrap: 'anywhere' }}>{asset.brand} {asset.model}</Typography>
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', overflowWrap: 'anywhere' }}>S/N: {asset.serial}</Typography>
@@ -307,7 +314,13 @@ const Assets = () => {
   const isAdmin = role === 'admin';
   const { types: assetTypes, ready: assetTypesReady, error: assetTypesError } = useAssetTypes();
   const [typesOpen, setTypesOpen] = useState(false);
+  const [verificationOpen, setVerificationOpen] = useState(false);
+  const [verificationBusy, setVerificationBusy] = useState(false);
+  const [verificationError, setVerificationError] = useState('');
+  const [verifications, setVerifications] = useState<ResponsibilityVerification[]>([]);
+  const [verificationPendingOnly, setVerificationPendingOnly] = useState(true);
   const [assets, setAssets] = useState<Asset[]>([]);
+  const [actRecords, setActRecords] = useState<Act[] | null>(null);
   const [sites, setSites] = useState<Site[]>([]);
   const [filterText, setFilterText] = useState('');
   const [selectedSiteFilter, setSelectedSiteFilter] = useState('');
@@ -397,6 +410,10 @@ const Assets = () => {
     () => sites.find((site) => site.id === selectedSiteFilter) || null,
     [sites, selectedSiteFilter]
   );
+  const verificationAssets = useMemo(() => assets.filter((asset) => asset.status === 'asignado' && asset.currentAssignment
+    && (!selectedSiteFilter || asset.siteId === selectedSiteFilter)
+    && (!verificationPendingOnly || responsibilityVerificationStatus(asset, verifications.find((record) => record.id === asset.id)) === 'pending')),
+  [assets, selectedSiteFilter, verificationPendingOnly, verifications]);
   const sortedFilterSites = useMemo(() => sites.slice().sort(compareSiteNames), [sites]);
   const filterAssetTypes = useMemo(() => {
     const known = new Set(assetTypes.map((type) => type.id));
@@ -426,9 +443,35 @@ const Assets = () => {
   }, [selectedSite]);
 
   const loadData = async () => {
-    const [a, s] = await Promise.all([getAssets(), getSites()]);
+    const [a, s, records] = await Promise.all([getAssets(), getSites(), getActs({ requireServer: true }).catch(() => null)]);
     setAssets(a);
     setSites(s);
+    setActRecords(records);
+  };
+
+  const openVerification = async () => {
+    setVerificationOpen(true);
+    setVerificationBusy(true);
+    setVerificationError('');
+    try {
+      const [latestAssets, records] = await Promise.all([getAssets(), getResponsibilityVerifications()]);
+      setAssets(latestAssets);
+      setVerifications(records);
+    } catch {
+      setVerificationError('No se pudieron consultar las verificaciones. Revisa la conexión y vuelve a intentarlo.');
+    } finally { setVerificationBusy(false); }
+  };
+
+  const verifyAsset = async (asset: Asset) => {
+    if (!window.confirm(`¿Confirmaste por fuera del sistema que ${asset.currentAssignment?.assignedToName} sigue siendo responsable de ${asset.fixedAssetId}?`)) return;
+    setVerificationBusy(true);
+    setVerificationError('');
+    try {
+      await confirmResponsibility(asset, profile?.uid);
+      setVerifications(await getResponsibilityVerifications());
+    } catch (error) {
+      setVerificationError(error instanceof Error ? error.message : 'No se pudo guardar la verificación.');
+    } finally { setVerificationBusy(false); }
   };
 
   useEffect(() => {
@@ -1047,11 +1090,37 @@ const Assets = () => {
 
         <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
           {isAdmin && <Button variant="outlined" startIcon={<SettingsOutlinedIcon />} onClick={() => setTypesOpen(true)}>Administrar tipos</Button>}
+          {canWrite && <Button variant="outlined" onClick={() => void openVerification()}>Verificar responsables</Button>}
           {canWrite && <Button variant="contained" startIcon={<AddOutlinedIcon />} onClick={openCreate} disabled={!assetTypesReady || !assetTypes.some((type) => type.active)}>Nuevo activo</Button>}
         </Stack>
       </Stack>
 
       {assetTypesError && <Alert severity="error">No se pudo consultar el catálogo de tipos. Revisa la conexión antes de crear o cambiar el tipo de un equipo.</Alert>}
+      {actRecords === null && <Alert severity="info">El estado de las actas no está disponible. Verifica la conexión para consultarlo.</Alert>}
+
+      <Dialog open={verificationOpen} onClose={() => !verificationBusy && setVerificationOpen(false)} fullWidth maxWidth="md">
+        <DialogTitle>Verificación trimestral de responsables</DialogTitle>
+        <DialogContent>
+          <Alert severity="info" sx={{ mb: 2 }}>Confirma únicamente después de consultar por fuera del sistema. Una asignación sin confirmar o vencida aparece pendiente.</Alert>
+          <Button size="small" onClick={() => setVerificationPendingOnly((current) => !current)} sx={{ mb: 1 }}>
+            {verificationPendingOnly ? 'Mostrar todos los asignados' : 'Mostrar solo pendientes'}
+          </Button>
+          {verificationError && <Alert severity="error" sx={{ mb: 2 }}>{verificationError}</Alert>}
+          {verificationBusy && <LinearProgress />}
+          {!verificationError && !verificationBusy && verificationAssets.length === 0 && <Typography variant="body2" color="text.secondary">No hay equipos en esta lista para la sede seleccionada.</Typography>}
+          {!verificationError && verificationAssets.map((asset) => {
+            const record = verifications.find((item) => item.id === asset.id);
+            const current = responsibilityVerificationStatus(asset, record) === 'current';
+            return <Stack key={asset.id} direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }} sx={{ py: 1, borderBottom: 1, borderColor: 'divider' }}>
+              <Box sx={{ flex: 1 }}><Typography variant="body2" fontWeight={700}>{asset.fixedAssetId} · {asset.currentAssignment?.assignedToName}</Typography>
+                <Typography variant="caption" sx={{ display: 'block' }}>{sites.find((site) => site.id === asset.siteId)?.name || 'Sede'} · {current && record ? `Vigente hasta ${nextVerificationDate(record.verifiedAt.toDate())}` : 'Pendiente de verificar'}</Typography>
+                {record?.verifiedAt?.toDate && <Typography variant="caption" color="text.secondary">Última confirmación registrada: {record.verifiedAt.toDate().toLocaleDateString('es-CO', { timeZone: 'America/Bogota' })}{!current ? ' (verifica si corresponde a la asignación actual)' : ''}</Typography>}</Box>
+              <Button size="small" variant="outlined" disabled={verificationBusy} onClick={() => void verifyAsset(asset)}>Confirmar sin cambios</Button>
+            </Stack>;
+          })}
+        </DialogContent>
+        <DialogActions><Button disabled={verificationBusy} onClick={() => setVerificationOpen(false)}>Cerrar</Button></DialogActions>
+      </Dialog>
 
       <Card>
         <CardContent>
@@ -1190,6 +1259,7 @@ const Assets = () => {
           </Stack>
           <AssetTable
             assets={filteredAssets}
+            acts={actRecords}
             sites={sites}
             types={assetTypes}
             canWrite={canWrite}
