@@ -262,7 +262,9 @@ const Activities = () => {
     }
 
     const dataToSave = { ...formData };
-    if (!dataToSave.assetId) delete dataToSave.assetId;
+    // En edición se conserva la selección vacía para que el servicio elimine
+    // el vínculo anterior; en un registro nuevo basta con omitir el campo.
+    if (!editingId && !dataToSave.assetId) delete dataToSave.assetId;
 
     try {
       if (editingId) {
