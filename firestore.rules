@@ -1607,8 +1607,8 @@ service cloud.firestore {
         && activityDataValid()
         && activityReferencesValid()
         && auditCreateValid();
-      allow update: if canWriteSite(resource.data.siteId)
-        && canWriteSite(request.resource.data.siteId)
+      allow update: if hasProfile()
+        && canWriteAssetSites(resource.data.siteId, request.resource.data.siteId)
         && activityDataValid()
         && activityReferencesValid()
         && auditUpdateValid()

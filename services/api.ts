@@ -19,6 +19,7 @@ import {
 import { auth } from '../firebaseAuth';
 import { db } from '../firebaseDb';
 import { getInvoicePaymentReceipts } from './invoicePayments';
+import { activityUpdateData } from '../utils/activityUpdate';
 import type { Act, ActTemplate, Activity, Asset, Assignment, GoogleOneAccount, Invoice, Quote, Site, Supplier, SupplierContract, SupplierContractDocument, Maintenance, ResponsibilityVerification } from '../types';
 
 export interface QueryFilters {
@@ -300,7 +301,7 @@ export const getActivities = async (filters?: QueryFilters) => {
 };
 
 export const addActivity = (data: Omit<Activity, 'id'>, actorUid?: string) => addDoc(collection(db, 'activities'), { ...data, createdAt: Date.now(), createdByUid: actorUid });
-export const updateActivity = (id: string, data: Partial<Activity>, actorUid?: string) => updateDoc(doc(db, 'activities', id), { ...data, updatedAt: Date.now(), updatedByUid: actorUid });
+export const updateActivity = (id: string, data: Partial<Activity>, actorUid?: string) => updateDoc(doc(db, 'activities', id), { ...activityUpdateData(data), updatedAt: Date.now(), updatedByUid: actorUid });
 
 // SUPPLIERS
 export const getSuppliers = () => fetchCollection<Supplier>('suppliers');
